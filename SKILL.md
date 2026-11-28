@@ -20,10 +20,10 @@ description: 通过 Nange AI 的 OpenAI 兼容同步接口生成图片，一次�
    export NANGE_IMAGE_KEY="这里粘贴你的Key"
    ```
 
-   或写入配置文件（若文件已有 `api_key` 字段，只追加 `image_key` 一项，不要覆盖）：
+   或写入配置文件。该文件被多个 Nange skill 共用，**必须合并写入，禁止用 `echo > config.json` 覆盖**，否则会删掉其他 skill 的 `api_key`：
 
    ```bash
-   mkdir -p ~/.nange-ai && echo '{"image_key":"这里粘贴你的Key"}' > ~/.nange-ai/config.json
+   node -e "const fs=require('fs'),path=require('path'),p=path.join(require('os').homedir(),'.nange-ai','config.json');fs.mkdirSync(path.dirname(p),{recursive:true});let c={};try{c=JSON.parse(fs.readFileSync(p,'utf8'))}catch(e){};c.image_key=process.argv[1];fs.writeFileSync(p,JSON.stringify(c,null,2))" "这里粘贴你的Key"
    ```
 
    Key 在 https://api.nange-ai.com/keys 创建，分组选 **GPT-生图**。

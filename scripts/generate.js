@@ -54,8 +54,8 @@ function loadApiKey() {
   console.error('  方式 A（环境变量）：');
   console.error('    export NANGE_IMAGE_KEY="your-api-key"');
   console.error('');
-  console.error('  方式 B（配置文件，已有 api_key 字段时手动加一行 image_key）：');
-  console.error(`    mkdir -p ~/.nange-ai && echo '{"image_key":"YOUR_KEY"}' > ~/.nange-ai/config.json`);
+  console.error('  方式 B（配置文件，合并写入，不会覆盖其他 skill 的 api_key）：');
+  console.error(`    node -e "const fs=require('fs'),path=require('path'),p=path.join(require('os').homedir(),'.nange-ai','config.json');fs.mkdirSync(path.dirname(p),{recursive:true});let c={};try{c=JSON.parse(fs.readFileSync(p,'utf8'))}catch(e){};c.image_key=process.argv[1];fs.writeFileSync(p,JSON.stringify(c,null,2))" "YOUR_KEY"`);
   console.error('');
   console.error('API Key 创建地址：https://api.nange-ai.com/keys（选择「GPT-生图」分组）');
   process.exit(1);

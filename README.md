@@ -35,10 +35,12 @@ Run `node -v`. If it fails (or is older than 18), ask the user to install Node.j
 export NANGE_IMAGE_KEY="your-api-key-here"
 ```
 
-**Option B: Config file** `~/.nange-ai/config.json` (keep any existing `api_key`, only add `image_key`)
+**Option B: Config file** `~/.nange-ai/config.json`
+
+This file is shared by several Nange skills. **Merge** the key in — do not overwrite the file with `echo >`, or you will delete the `api_key` the other skills rely on:
 
 ```bash
-mkdir -p ~/.nange-ai && echo '{"image_key":"PASTE_YOUR_KEY_HERE"}' > ~/.nange-ai/config.json
+node -e "const fs=require('fs'),path=require('path'),p=path.join(require('os').homedir(),'.nange-ai','config.json');fs.mkdirSync(path.dirname(p),{recursive:true});let c={};try{c=JSON.parse(fs.readFileSync(p,'utf8'))}catch(e){};c.image_key=process.argv[1];fs.writeFileSync(p,JSON.stringify(c,null,2))" "PASTE_YOUR_KEY_HERE"
 ```
 
 Create the key at https://api.nange-ai.com/keys and choose the **GPT-生图** group.
