@@ -91,7 +91,9 @@ Verified sizes: `1024x1024`, `1536x1024`, `2048x2048`, `3840x2160`. Other sizes 
 | JPEG / WebP | stable | partly falls back to PNG | partly falls back to PNG |
 | Transparent PNG | works | works | works |
 
-Parameters that the upstream **ignores**: `frame_count`, `frame_duration_ms` (always 9 frames / 200 ms) and `output_compression`. That is why the script does not expose them. A GIF with an explicit `size` such as `512x512` timed out (524), so the script always uses `size=auto`.
+Parameters that the upstream **ignores**: `frame_count`, `frame_duration_ms` (always 9 frames / 200 ms), `output_compression`, `complexity` (identical token usage and latency for low/medium/high) and `markup` (accepted, but the marked area is not used for placement — a circle in the top-left corner still produced a centered balloon). That is why the script does not expose them; use `--mask` or describe the position in the prompt for localized edits.
+
+Other measured limits: **`n` is capped at 4** (official docs say 10; `n>=5` fails upstream with 422/400 and surfaces through the gateway as 502; `n=4` returns 4 images and is billed as 4). Custom `size` does not follow the official rules and the output size is approximate: `1024x1024` → 1254x1254, `1536x864` and `1280x720` → 1672x941, a non-multiple-of-16 `1000x1000` → 1254x1254, `3840x1024` → 3840x1396, and `4096x2304` (above the official 3840 limit) is still produced. Do not rely on `--size` for exact pixel dimensions. A GIF with an explicit `size` such as `512x512` timed out (524), so the script always uses `size=auto`.
 
 **Why formats "degrade" and why only some requests succeed.** The same model name sits behind two upstream backend paths and each request lands on one of them at random:
 
