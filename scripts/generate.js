@@ -26,6 +26,11 @@ const DEFAULT_MODEL = 'gpt-image-2.6';
 const DEFAULT_SIZE = '1024x1024';
 const MAX_N = 4;
 const MAX_IMAGES = 16;
+const FORMATS = ['png', 'jpeg', 'webp', 'gif', 'svg'];
+// 上游对 jpeg / webp / gif / svg 的输出是概率性的，可能静默退化成 PNG；校验文件头后最多尝试这么多次（每次都按张计费）
+const FORMAT_MAX_ATTEMPTS = 3;
+const QUALITIES = ['low', 'medium', 'high', 'auto'];
+const BACKGROUNDS = ['transparent', 'opaque', 'auto'];
 const MAX_IMAGE_BYTES = 50 * 1024 * 1024;
 const MIME_BY_EXT = {
   '.png': 'image/png',
@@ -72,7 +77,7 @@ function loadApiKey() {
 }
 
 function parseArgs(argv) {
-  const args = { model: DEFAULT_MODEL, size: DEFAULT_SIZE, n: 1, out: './output.png' };
+  const args = { model: DEFAULT_MODEL, size: DEFAULT_SIZE, n: 1 };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     const next = () => {
@@ -82,7 +87,10 @@ function parseArgs(argv) {
     switch (a) {
       case '--prompt': args.prompt = next(); break;
       case '--model': args.model = next(); break;
-      case '--size': args.size = next(); break;
+      case '--size': args.size = next(); args.sizeGiven = true; break;
+      case '--format': args.format = next(); break;
+      case '--quality': args.quality = next(); break;
+      case '--background': args.background = next(); break;
       case '--n': args.n = parseInt(next(), 10); break;
       case '--out': args.out = next(); break;
       case '--image': (args.image = args.image || []).push(next()); break;
@@ -99,8 +107,33 @@ function parseArgs(argv) {
   if (!args.prompt || !args.prompt.trim()) fail('缺少 --prompt');
   if (!MODELS.includes(args.model)) fail(`不支持的模型：${args.model}\n可用模型：${MODELS.join(', ')}`);
   if (!Number.isInteger(args.n) || args.n < 1 || args.n > MAX_N) fail(`--n 必须是 1-${MAX_N} 的整数`);
-  args.size = SIZE_ALIASES[String(args.size).toLowerCase()] || args.size;
-  if (!/^\d{3,5}x\d{3,5}$/i.test(args.size)) fail(`--size 格式应为 宽x高（如 1024x1024），或 1k / 2k / landscape / portrait`);
+  args.format = String(args.format || 'png').toLowerCase();
+  if (args.format === 'jpg') args.format = 'jpeg';
+  if (!FORMATS.includes(args.format)) fail(`不支持的输出格式：${args.format}\n可用格式：${FORMATS.join(', ')}`);
+
+  if (args.quality !== undefined && !QUALITIES.includes(String(args.quality).toLowerCase())) fail(`--quality 可选：${QUALITIES.join(', ')}`);
+  if (args.background !== undefined) {
+    args.background = String(args.background).toLowerCase();
+    if (!BACKGROUNDS.includes(args.background)) fail(`--background 可选：${BACKGROUNDS.join(', ')}`);
+    if (args.background === 'transparent' && args.format !== 'png' && args.format !== 'webp') fail('透明背景需要配合 --format png（或 webp）');
+  }
+
+  if (args.format === 'gif') {
+    if (args.model.startsWith('gpt-image-2.5')) fail('GIF 输出不支持 gpt-image-2.5 系列（上游返回 400）。可用：gpt-image-2、gpt-image-2.6 / 2.6-flare / 2.6-sunburst');
+    if (args.sizeGiven) console.error('提示：GIF 输出不支持指定尺寸，已忽略 --size');
+    args.size = 'auto';
+    // 上游只有在提示词里明确要求动图时才稳定输出 GIF（实测：写明 "animated GIF" 近乎 100%，仅描述"循环动画"只有约 1/3）
+    if (!/animated\s+gif/i.test(args.prompt)) args.prompt = `Generate an animated GIF: ${args.prompt.trim()}`;
+  } else if (args.format === 'svg') {
+    if (!args.model.startsWith('gpt-image-2.6')) fail('SVG 输出仅 gpt-image-2.6 / 2.6-flare / 2.6-sunburst 支持（gpt-image-2 基本返回 400，2.5 系列一律 400）');
+    if (args.image.length > 0) fail('SVG 输出仅支持文生图，不能同时使用 --image（上游会退化成 PNG）');
+    if (args.sizeGiven) console.error('提示：SVG 输出由上游决定画布尺寸，已忽略 --size');
+    args.size = null;
+  } else {
+    args.size = SIZE_ALIASES[String(args.size).toLowerCase()] || args.size;
+    if (!/^\d{3,5}x\d{3,5}$/i.test(args.size)) fail(`--size 格式应为 宽x高（如 1024x1024），或 1k / 2k / landscape / portrait`);
+  }
+  if (!args.out) args.out = `./output.${args.format === 'jpeg' ? 'jpg' : args.format}`;
   return args;
 }
 
@@ -111,6 +144,12 @@ function usage() {
   --image        参考图/待修改图：本地路径或 http(s) 链接，可重复；传入后自动走改图接口（png/jpg/webp）
   --mask         局部重绘蒙版（PNG，透明区域为要修改的部分），需与 --image 一起使用
 
+  --format       输出格式：png(默认) | jpeg | webp | gif | svg
+                 gif：动图，gpt-image-2 与 2.6 系列支持（2.5 系列 400），自动 size=auto，可带 --image（图生动图）
+                 svg：矢量图，仅 2.6 系列，仅文生图，不能带 --image
+                 jpeg/webp/gif/svg 上游可能退化成 PNG，脚本会校验文件头并自动重试（最多 ${FORMAT_MAX_ATTEMPTS} 次，每次计费）
+  --quality      low | medium | high | auto
+  --background   transparent | opaque | auto（transparent 需配合 --format png/webp）
   --model        ${MODELS.join(' | ')}
   --size         宽x高；别名 1k / 2k / square / landscape / portrait
   --n            一次生成张数（1-${MAX_N}），多张时文件名自动加 -1、-2 后缀
@@ -192,22 +231,29 @@ async function loadImageSource(src) {
   return { blob: new Blob([buf], { type: mime }), name };
 }
 
-async function buildRequest(apiKey, args) {
+// 请求公共字段：png 保持不传 output_format（沿用上游默认），svg 不传 size
+function jsonBodyFields(args, n) {
+  const fields = { model: args.model, prompt: args.prompt, n };
+  if (args.size) fields.size = args.size;
+  if (args.format !== 'png' || args.background === 'transparent') fields.output_format = args.format;
+  if (args.quality) fields.quality = String(args.quality).toLowerCase();
+  if (args.background) fields.background = args.background;
+  return fields;
+}
+
+async function buildRequest(apiKey, args, n) {
   if (args.image.length === 0) {
     return {
       url: `${BASE_URL}/v1/images/generations`,
       options: {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
-        body: JSON.stringify({ model: args.model, prompt: args.prompt, size: args.size, n: args.n }),
+        body: JSON.stringify(jsonBodyFields(args, n)),
       },
     };
   }
   const form = new FormData();
-  form.append('model', args.model);
-  form.append('prompt', args.prompt);
-  form.append('size', args.size);
-  form.append('n', String(args.n));
+  for (const [k, v] of Object.entries(jsonBodyFields(args, n))) form.append(k, String(v));
   for (const src of args.image) {
     const { blob, name } = await loadImageSource(src);
     form.append('image[]', blob, name);
@@ -223,8 +269,8 @@ async function buildRequest(apiKey, args) {
   };
 }
 
-async function generate(apiKey, args) {
-  const req = await buildRequest(apiKey, args);
+async function generate(apiKey, args, n) {
+  const req = await buildRequest(apiKey, args, n);
   const res = await postWithConnectRetry(req.url, req.options);
 
   const text = await res.text();
@@ -248,12 +294,18 @@ function outputPaths(out, count) {
   return Array.from({ length: count }, (_, i) => `${base}-${i + 1}${ext || '.png'}`);
 }
 
-async function saveImage(item, target) {
-  fs.mkdirSync(path.dirname(target), { recursive: true });
-  if (item.b64_json) {
-    fs.writeFileSync(target, Buffer.from(item.b64_json, 'base64'));
-    return;
-  }
+// 按文件头判断真实格式（上游可能把 GIF 请求静默退化成静态图）
+function detectKind(buf) {
+  if (buf.length >= 3 && buf.slice(0, 3).toString('latin1') === 'GIF') return 'gif';
+  if (buf.length >= 8 && buf[0] === 0x89 && buf.slice(1, 4).toString('latin1') === 'PNG') return 'png';
+  if (buf.length >= 12 && buf.slice(0, 4).toString('latin1') === 'RIFF' && buf.slice(8, 12).toString('latin1') === 'WEBP') return 'webp';
+  if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'jpeg';
+  if (buf.slice(0, 2048).toString('utf8').includes('<svg')) return 'svg';
+  return 'unknown';
+}
+
+async function fetchImageBytes(item) {
+  if (item.b64_json) return Buffer.from(item.b64_json, 'base64');
   if (!item.url) fail('图片项既没有 url 也没有 b64_json');
 
   let lastErr;
@@ -261,25 +313,61 @@ async function saveImage(item, target) {
     try {
       const res = await fetchWithTimeout(item.url, {}, 60000);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      fs.writeFileSync(target, Buffer.from(await res.arrayBuffer()));
-      return;
+      return Buffer.from(await res.arrayBuffer());
     } catch (err) {
       lastErr = err;
       if (attempt < 3) await new Promise((r) => setTimeout(r, 1000 * attempt));
     }
   }
-  fail(`下载图片失败：${lastErr && lastErr.message}`);
+  return fail(`下载图片失败：${lastErr && lastErr.message}`);
+}
+
+function writeImage(buf, target) {
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  fs.writeFileSync(target, buf);
+}
+
+// 实际格式与目标扩展名不符时，改用真实扩展名，避免 PNG 被存成 .gif
+function fixExtension(target, kind) {
+  const wanted = kind === 'jpeg' ? '.jpg' : `.${kind}`;
+  if (kind === 'unknown' || path.extname(target).toLowerCase() === wanted) return target;
+  return target.slice(0, target.length - path.extname(target).length) + wanted;
 }
 
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   const apiKey = loadApiKey();
 
-  const items = await generate(apiKey, args);
-  const targets = outputPaths(args.out, items.length);
-  for (let i = 0; i < items.length; i++) {
-    await saveImage(items[i], targets[i]);
-    console.log(targets[i]);
+  // 默认 png：一次请求拿 n 张，不校验格式（上游默认输出 PNG）
+  if (args.format === 'png') {
+    const items = await generate(apiKey, args, args.n);
+    const targets = outputPaths(args.out, items.length);
+    for (let i = 0; i < items.length; i++) {
+      const buf = await fetchImageBytes(items[i]);
+      const target = fixExtension(targets[i], detectKind(buf));
+      writeImage(buf, target);
+      console.log(target);
+    }
+    return;
+  }
+
+  // jpeg / webp / gif / svg：逐张串行生成；返回的不是期望格式时自动重试（每次请求仍会计费）
+  const want = args.format; // detectKind 的返回值与格式名一致：jpeg / webp / gif / svg
+  const targets = outputPaths(args.out, args.n);
+  for (let i = 0; i < args.n; i++) {
+    let buf;
+    let kind = 'unknown';
+    for (let attempt = 1; attempt <= FORMAT_MAX_ATTEMPTS; attempt++) {
+      const items = await generate(apiKey, args, 1);
+      buf = await fetchImageBytes(items[0]);
+      kind = detectKind(buf);
+      if (kind === want) break;
+      console.error(`提示：请求 ${args.format}，上游本次返回的是 ${kind}（第 ${attempt}/${FORMAT_MAX_ATTEMPTS} 次，每次仍按 0.006 计费）${attempt < FORMAT_MAX_ATTEMPTS ? '，自动重试…' : '，不再重试'}`);
+    }
+    const target = fixExtension(targets[i], kind);
+    if (kind !== want) console.error(`警告：未能得到 ${args.format}，已按实际格式保存为 ${path.basename(target)}`);
+    writeImage(buf, target);
+    console.log(target);
   }
 }
 

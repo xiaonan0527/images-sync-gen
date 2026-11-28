@@ -5,7 +5,7 @@ A skill for AI coding agents (Claude Code, Codex, etc.) that generates images th
 - One request returns the image directly — no task polling.
 - Models: `gpt-image-2`, `gpt-image-2.5`, `gpt-image-2.5-flare`, `gpt-image-2.5-sunburst`, `gpt-image-2.6`, `gpt-image-2.6-flare`, `gpt-image-2.6-sunburst`.
 - Flat price per image, independent of size and model.
-- Text-to-image **and image-to-image / editing** (`POST /v1/images/edits`, reference images and masks) at the same flat price. For GIF/SVG output, use the async `gpt-image-25` or `gpt-image-26-ext` skills.
+- Text-to-image **and image-to-image / editing** (`POST /v1/images/edits`, reference images and masks) at the same flat price. Also supports **animated GIF** (text-to-GIF and image-to-GIF), **SVG** (text only), JPEG/WebP output and transparent background.
 
 ## Installation
 
@@ -59,7 +59,10 @@ node scripts/generate.js --prompt "a red apple on a white background" --out ./ap
 | `--model` | `gpt-image-2.6` | One of the 7 models above (`--list-models` prints them) |
 | `--size` | `1024x1024` | `WIDTHxHEIGHT`, or alias `1k`, `2k`, `square`, `landscape` (1536x1024), `portrait` (1024x1536) |
 | `--n` | `1` | Images per request, max 4. Multiple files get `-1`, `-2` suffixes |
-| `--out` | `./output.png` | Output path |
+| `--out` | `./output.<format>` | Output path; the extension is corrected to the real returned format |
+| `--format` | `png` | `png`, `jpeg`, `webp`, `gif`, `svg` (see the support table below) |
+| `--quality` | none | `low` / `medium` / `high` / `auto` |
+| `--background` | none | `transparent` / `opaque` / `auto` (transparent needs `--format png` or `webp`) |
 | `--image` | none | Reference / source image (local path or http(s) URL; png/jpg/webp). Repeatable, up to 16. Switches to the edits endpoint |
 | `--mask` | none | Inpainting mask (PNG, transparent area = region to change). Requires `--image` |
 
@@ -73,7 +76,34 @@ node scripts/generate.js --prompt "make the sky a sunset" --image ./photo.png --
 
 The script prints the absolute path of every saved image to stdout.
 
-Verified sizes: `1024x1024`, `1536x1024`, `2048x2048`. Other sizes are passed through as-is.
+Verified sizes: `1024x1024`, `1536x1024`, `2048x2048`, `3840x2160`. Other sizes are passed through as-is.
+
+### Output formats per model (measured against the upstream)
+
+✅ stable, ⚠️ probabilistic (the upstream may silently fall back to PNG and still bill), ❌ HTTP 400 `... output is not enabled for this image model`.
+
+| Capability | gpt-image-2 | gpt-image-2.5 (+flare/sunburst) | gpt-image-2.6 (+flare/sunburst) |
+|---|---|---|---|
+| PNG | ✅ | ✅ | ✅ |
+| JPEG | ✅ | ⚠️ ~1/4 | ✅ (occasional fallback on some variants) |
+| WebP | ✅ | ⚠️ ~3/4 | ⚠️ often falls back to PNG |
+| GIF (animated) | ✅ | ❌ | ✅ |
+| SVG (vector, text-to-image only) | ❌ (almost always 400) | ❌ | ⚠️ ~half succeed |
+| Transparent PNG | ✅ | ✅ | ✅ |
+
+Notes:
+
+- **GIF** works for text-to-GIF and image-to-GIF (`--image`). The script sets `size=auto` and prefixes the prompt with `Generate an animated GIF:` — the upstream only reliably animates when the prompt explicitly asks for an animated GIF.
+- **SVG** is text-to-image only; `--image` is rejected. Simple subjects (icons, logos, geometric shapes) succeed more often.
+- For `jpeg` / `webp` / `gif` / `svg` the script checks the file header and retries up to 3 times if the upstream returned a different format (each attempt is billed). If it still fails, the file is saved with its real extension and a warning is printed.
+- Unsupported combinations (gif on 2.5, svg on non-2.6 models, svg with `--image`, transparent jpeg) are rejected locally without sending a request.
+
+```bash
+node scripts/generate.js --prompt "a puppy wagging its tail" --format gif --out ./puppy.gif
+node scripts/generate.js --prompt "flat logo of a mountain and sun, two colors" --format svg --out ./logo.svg
+node scripts/generate.js --prompt "a red apple, isolated" --background transparent --out ./apple.png
+node scripts/generate.js --prompt "make the square pulse with a glow" --image ./ref.png --format gif --out ./pulse.gif
+```
 
 ## Environment variables
 
