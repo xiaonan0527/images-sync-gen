@@ -57,7 +57,7 @@ function loadApiKey() {
   console.error('  方式 B（配置文件，已有 api_key 字段时手动加一行 image_key）：');
   console.error(`    mkdir -p ~/.nange-ai && echo '{"image_key":"YOUR_KEY"}' > ~/.nange-ai/config.json`);
   console.error('');
-  console.error('API Key 创建地址：https://api.nange-ai.com/keys（选择「GPT-Image 同步生图」分组）');
+  console.error('API Key 创建地址：https://api.nange-ai.com/keys（选择「GPT-生图」分组）');
   process.exit(1);
 }
 

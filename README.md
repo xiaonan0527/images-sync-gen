@@ -41,7 +41,7 @@ export NANGE_IMAGE_KEY="your-api-key-here"
 mkdir -p ~/.nange-ai && echo '{"image_key":"PASTE_YOUR_KEY_HERE"}' > ~/.nange-ai/config.json
 ```
 
-Create the key at https://api.nange-ai.com/keys and choose the **GPT-Image 同步生图** group.
+Create the key at https://api.nange-ai.com/keys and choose the **GPT-生图** group.
 
 > This key belongs to a different group from `NANGE_API_KEY` used by `gpt-image-25` / `gpt-image-26-ext`. They are not interchangeable.
 

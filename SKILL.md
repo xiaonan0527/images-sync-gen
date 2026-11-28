@@ -26,7 +26,7 @@ description: 通过 Nange AI 的 OpenAI 兼容同步接口生成图片，一次�
    mkdir -p ~/.nange-ai && echo '{"image_key":"这里粘贴你的Key"}' > ~/.nange-ai/config.json
    ```
 
-   Key 在 https://api.nange-ai.com/keys 创建，分组选 **GPT-Image 同步生图**。
+   Key 在 https://api.nange-ai.com/keys 创建，分组选 **GPT-生图**。
 
 > 这个 Key 和 `gpt-image-25` / `gpt-image-26-ext` 用的 `NANGE_API_KEY` 属于不同分组，不能混用。
 
@@ -67,7 +67,7 @@ node "$SKILL_DIR/scripts/generate.js" \
 | 现象 | 处理 |
 |---|---|
 | `未找到生图 API Key` | 按"前置检查"配置 Key |
-| HTTP 401/403 | Key 无效，或没有绑定到「GPT-Image 同步生图」分组 |
+| HTTP 401/403 | Key 无效，或没有绑定到「GPT-生图」分组 |
 | HTTP 402 / 余额不足 | 到 https://api.nange-ai.com 充值 |
 | `not supported by any configured account` | 模型名不在上述 7 个里 |
 | 请求超时 | 单张通常 20 秒左右；超过 180 秒会超时，重试即可 |
