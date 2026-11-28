@@ -113,12 +113,37 @@ async function fetchWithTimeout(url, options, timeoutMs) {
   }
 }
 
+// 仅在"连接都没建立"时重试：请求还没发出，不会重复计费。
+// 请求已发出后的失败（超时、连接被重置）不重试，避免重复生成和重复扣费。
+const CONNECT_RETRY_CODES = new Set(['UND_ERR_CONNECT_TIMEOUT', 'ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN']);
+
+function errorCode(err) {
+  return (err && err.cause && err.cause.code) || (err && err.code) || '';
+}
+
+async function postWithConnectRetry(url, options) {
+  const maxAttempts = 3;
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await fetchWithTimeout(url, options, REQUEST_TIMEOUT_MS);
+    } catch (err) {
+      if (!CONNECT_RETRY_CODES.has(errorCode(err)) || attempt >= maxAttempts) {
+        if (err && err.message === 'fetch failed') {
+          err.message = `无法连接 ${BASE_URL}（${errorCode(err) || 'network error'}）`;
+        }
+        throw err;
+      }
+      await new Promise((r) => setTimeout(r, 1000 * attempt));
+    }
+  }
+}
+
 async function generate(apiKey, args) {
-  const res = await fetchWithTimeout(`${BASE_URL}/v1/images/generations`, {
+  const res = await postWithConnectRetry(`${BASE_URL}/v1/images/generations`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
     body: JSON.stringify({ model: args.model, prompt: args.prompt, size: args.size, n: args.n }),
-  }, REQUEST_TIMEOUT_MS);
+  });
 
   const text = await res.text();
   let json;
