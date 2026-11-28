@@ -61,7 +61,7 @@ node scripts/generate.js --prompt "a red apple on a white background" --out ./ap
 | `--n` | `1` | Images per request, max 4. Multiple files get `-1`, `-2` suffixes |
 | `--out` | `./output.<format>` | Output path; the extension is corrected to the real returned format |
 | `--format` | `png` | `png`, `jpeg`, `webp`, `gif`, `svg` (see the support table below) |
-| `--quality` | none | `low` / `medium` / `high` / `auto` |
+| `--quality` | none | `low` / `medium` / `high` / `xhigh` / `max` / `auto` (xhigh/max: officially 2.5/2.6 only) |
 | `--background` | none | `transparent` / `opaque` / `auto` (transparent needs `--format png` or `webp`) |
 | `--image` | none | Reference / source image (local path or http(s) URL; png/jpg/webp). Repeatable, up to 16. Switches to the edits endpoint |
 | `--mask` | none | Inpainting mask (PNG, transparent area = region to change). Requires `--image` |
@@ -78,25 +78,37 @@ The script prints the absolute path of every saved image to stdout.
 
 Verified sizes: `1024x1024`, `1536x1024`, `2048x2048`, `3840x2160`. Other sizes are passed through as-is.
 
-### Output formats per model (measured against the upstream)
+### Output formats: what OpenAI documents vs. what this upstream does
 
-✅ stable, ⚠️ probabilistic (the upstream may silently fall back to PNG and still bill), ❌ HTTP 400 `... output is not enabled for this image model`.
+**Per the official OpenAI Image API docs** (developers.openai.com): only `gpt-image-2.6-flare` / `gpt-image-2.6-sunburst` document **GIF** (generations *and* edits) and **SVG** (generations only, `n=1`; edits do not support SVG). PNG / JPEG / WebP and transparent background (PNG/WebP) are available on all GPT Image models. `quality` accepts `xhigh` / `max` on 2.5 and 2.6 (up to `high` on `gpt-image-2`, which is deprecated). The official model IDs only have the `-flare` / `-sunburst` variants — the unsuffixed `gpt-image-2.5` / `gpt-image-2.6` are this upstream's own aliases.
+
+**Measured on this upstream**
 
 | Capability | gpt-image-2 | gpt-image-2.5 (+flare/sunburst) | gpt-image-2.6 (+flare/sunburst) |
 |---|---|---|---|
-| PNG | ✅ | ✅ | ✅ |
-| JPEG | ✅ | ⚠️ ~1/4 | ✅ (occasional fallback on some variants) |
-| WebP | ✅ | ⚠️ ~3/4 | ⚠️ often falls back to PNG |
-| GIF (animated) | ✅ | ❌ | ✅ |
-| SVG (vector, text-to-image only) | ❌ (almost always 400) | ❌ | ⚠️ ~half succeed |
-| Transparent PNG | ✅ | ✅ | ✅ |
+| GIF (animated) | works (not in official docs) | HTTP 400 `... not enabled for this image model` | works |
+| SVG (text-to-image only) | almost always 400 | HTTP 400 | probabilistic (see below) |
+| JPEG / WebP | stable | partly falls back to PNG | partly falls back to PNG |
+| Transparent PNG | works | works | works |
 
-Notes:
+Parameters that the upstream **ignores**: `frame_count`, `frame_duration_ms` (always 9 frames / 200 ms) and `output_compression`. That is why the script does not expose them. A GIF with an explicit `size` such as `512x512` timed out (524), so the script always uses `size=auto`.
 
-- **GIF** works for text-to-GIF and image-to-GIF (`--image`). The script sets `size=auto` and prefixes the prompt with `Generate an animated GIF:` — the upstream only reliably animates when the prompt explicitly asks for an animated GIF.
-- **SVG** is text-to-image only; `--image` is rejected. Simple subjects (icons, logos, geometric shapes) succeed more often.
-- For `jpeg` / `webp` / `gif` / `svg` the script checks the file header and retries up to 3 times if the upstream returned a different format (each attempt is billed). If it still fails, the file is saved with its real extension and a warning is printed.
-- Unsupported combinations (gif on 2.5, svg on non-2.6 models, svg with `--image`, transparent jpeg) are rejected locally without sending a request.
+**Why formats "degrade" and why only some requests succeed.** The same model name sits behind two upstream backend paths and each request lands on one of them at random:
+
+| | Path that honors the format | Path that does not |
+|---|---|---|
+| Response shape | `b64_json` (SVG also has `mime_type`) | `url` |
+| `output_format` field in the response | absent | always echoes `png` |
+| Result | real GIF / SVG / JPEG / WebP | requested format silently replaced by PNG (still billed) |
+
+Repeating the same request 10 times: webp on `gpt-image-2.6-flare` hit the bad path 10/10; SVG on `gpt-image-2.6-sunburst` hit the good path 3/10; `gpt-image-2` jpeg/webp/gif were 4/4 stable. This is upstream routing, not a model limitation and not the gateway.
+
+What the script does about it:
+
+- GIF supports text-to-GIF and image-to-GIF (`--image`). It sets `size=auto` and prefixes the prompt with `Generate an animated GIF:` (explicit wording gave ~100% GIFs, a bare "loop animation" description about one third).
+- SVG is text-to-image only, `--n` must be 1, `--image` is rejected. Simple subjects (icons, logos) succeed more often.
+- For `jpeg` / `webp` / `gif` / `svg` it checks the file header and retries up to 3 times (each attempt is billed). If it still fails, the file is saved with its real extension and a warning is printed. For stable JPEG/WebP prefer `gpt-image-2`.
+- Unsupported combinations (gif on 2.5, svg on non-2.6 models, svg with `--image`, svg with `--n > 1`, transparent jpeg) are rejected locally without sending a request.
 
 ```bash
 node scripts/generate.js --prompt "a puppy wagging its tail" --format gif --out ./puppy.gif

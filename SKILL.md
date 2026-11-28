@@ -47,7 +47,7 @@ node "$SKILL_DIR/scripts/generate.js" \
 | `--n` | `1` | 一次生成张数，最多 4。多张时文件名自动加 `-1`、`-2` |
 | `--out` | `./output.<格式>` | 保存路径，目录不存在会自动创建；扩展名会按实际返回的格式自动修正 |
 | `--format` | `png` | `png`、`jpeg`、`webp`、`gif`、`svg`，支持范围见下表 |
-| `--quality` | 不传 | `low` / `medium` / `high` / `auto` |
+| `--quality` | 不传 | `low` / `medium` / `high` / `xhigh` / `max` / `auto`（xhigh、max 官方仅 2.5 / 2.6 系列支持） |
 | `--background` | 不传 | `transparent` / `opaque` / `auto`；透明需配合 `--format png`（或 webp） |
 | `--image` | 无 | 参考图/待修改图，本地路径或 http(s) 链接（png/jpg/webp），**可重复**，最多 16 张。传入后自动改走改图接口 |
 | `--mask` | 无 | 局部重绘蒙版（PNG，透明区域=要修改的部分），必须和 `--image` 一起用 |
@@ -73,23 +73,47 @@ node "$SKILL_DIR/scripts/generate.js" --prompt "天空改成晚霞" --image ./ph
 
 ## 输出格式与模型支持
 
-以下为对上游逐模型实测的结果（文生图；✅=稳定支持，⚠️=概率性，❌=上游明确返回 400）：
+### 官方文档怎么说（OpenAI 官方 Image API 文档）
 
-| 能力 | gpt-image-2 | gpt-image-2.5（含 flare / sunburst） | gpt-image-2.6（含 flare / sunburst） |
+| 能力 | gpt-image-2（官方已弃用） | gpt-image-2.5-flare / sunburst | gpt-image-2.6-flare / sunburst |
 |---|---|---|---|
-| PNG | ✅ | ✅ | ✅ |
-| JPEG | ✅ | ⚠️ 约 1/4 | ✅（个别版本偶尔退化） |
-| WebP | ✅ | ⚠️ 约 3/4 | ⚠️ 经常退化成 PNG |
-| **GIF 动图** | ✅ | ❌ | ✅ |
-| **SVG 矢量图** | ❌（基本 400） | ❌ | ⚠️ 约一半成功，其余退化成 PNG |
-| 透明背景 PNG | ✅ | ✅ | ✅ |
-| `--quality`、2048x2048、3840x2160 | ✅ | ✅ | ✅ |
+| PNG / JPEG / WebP | ✅ | ✅ | ✅ |
+| 透明背景（png / webp） | ✅ | ✅ | ✅（SVG 也支持透明） |
+| quality | low / medium / high | + xhigh / max | + xhigh / max |
+| 自定义尺寸 | 见官方 | 见官方（>2560x1440 为实验性） | 宽高均为 16 的倍数、比例 1:3~3:1、单边 ≤3840、总像素 655,360~8,294,400 |
+| **GIF 动图**（generations 和 edits 都支持） | 文档未列出 | 文档未列出 | ✅ |
+| **SVG**（仅 generations，**edits 不支持**，要求 n=1） | 文档未列出 | 文档未列出 | ✅ |
+| `complexity`、`markup` 改图 | — | — | ✅ |
 
-- **GIF**：文生、图生（传 `--image`）都支持。脚本自动 `size=auto`，并在提示词前补上 `Generate an animated GIF:`——实测提示词里明确写"animated GIF"时成功率接近 100%，只描述"循环动画"时大约只有三分之一。
-- **SVG**：仅文生，传 `--image` 会被拒绝（上游返回 PNG）；画面越简单（图标、Logo、几何图形）越容易成功。
-- **会静默退化**：jpeg / webp / gif / svg 上游有时会返回 PNG 且**照样计费**。脚本会校验文件头，不符就自动重试（最多 3 次，每次计费 0.006），3 次都不对时按实际格式保存并给出警告，扩展名随之修正。
-- **不支持的组合在本地直接拒绝**（gif+2.5、svg+非 2.6、svg+`--image`、透明背景+jpeg），不会发请求、不会扣费。
-- 用户要 GIF/SVG 时，没指定模型就用默认 `gpt-image-2.6`。
+注意：官方模型名只有 `-flare` / `-sunburst` 两个版本，**不带后缀的 `gpt-image-2.5` / `gpt-image-2.6` 是这个上游自己的别名**，不是官方模型名。
+
+### 这个上游实测到的偏差
+
+- **GIF**：gpt-image-2.6 系列稳定；`gpt-image-2` 实测也能出 GIF（官方文档没有，属上游行为，不保证长期可用）；2.5 系列返回 400 `GIF output is not enabled for this image model`。
+- **SVG**：2.5 系列和 `gpt-image-2` 基本 400；2.6 系列**概率性成功**（见下）。
+- **`frame_count`、`frame_duration_ms`、`output_compression` 上游不生效**：传 4 帧/100ms 或 16 帧/50ms，返回的始终是默认 9 帧、200ms；jpeg 压缩 20 和 100 文件大小几乎一样。所以脚本没有提供这些开关。
+- GIF 指定 `size=512x512` 曾导致 524 超时，脚本固定用 `size=auto`。
+- `quality=xhigh/max`、`complexity`、`moderation` 上游不报错（`xhigh/max` 官方只对 2.5/2.6 开放，`gpt-image-2` 上虽被接受，效果不保证）。
+
+### 为什么会"退化"、为什么只有一部分成功
+
+jpeg / webp / svg 在 2.6 系列上时好时坏，**不是模型能力问题，也不是网关问题**，而是上游同一个模型名后面有**两条后端路径**，每次请求随机落到其中一条：
+
+| | 支持格式的路径 | 不支持格式的路径 |
+|---|---|---|
+| 返回形式 | `b64_json`（SVG 带 `mime_type`） | `url` |
+| 响应里的 `output_format` 字段 | 没有 | 固定回显 `png` |
+| 结果 | 真 GIF / SVG / JPEG / WebP | 把请求的格式静默改成 PNG，**照样计费** |
+
+实测同一请求重复 10 次：webp 在 `gpt-image-2.6-flare` 上 10/10 落到"不支持"路径；SVG 在 `gpt-image-2.6-sunburst` 上 3/10 落到"支持"路径。`gpt-image-2` 的 jpeg / webp / gif 则 4/4 稳定，说明它背后基本只有"支持"那条路径。
+
+因此：
+
+- **GIF 用文生/图生都可以**（图生传 `--image`），脚本自动补 `Generate an animated GIF:` 前缀并用 `size=auto`；
+- **SVG 仅文生**，`--n` 必须为 1，不能带 `--image`；画面越简单越容易成功；
+- **jpeg / webp / gif / svg 遇到退化时脚本会校验文件头并自动重试**（最多 3 次，每次计费 0.006），3 次都不对则按实际格式保存、修正扩展名并给出警告；
+- 想要稳定拿到 jpeg / webp，优先用 `gpt-image-2`。
+- **不支持的组合在本地直接拒绝**（gif+2.5、svg+非 2.6、svg+`--image`、svg+n>1、透明背景+jpeg），不发请求、不扣费。
 
 ## 选择参数
 

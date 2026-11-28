@@ -29,7 +29,8 @@ const MAX_IMAGES = 16;
 const FORMATS = ['png', 'jpeg', 'webp', 'gif', 'svg'];
 // 上游对 jpeg / webp / gif / svg 的输出是概率性的，可能静默退化成 PNG；校验文件头后最多尝试这么多次（每次都按张计费）
 const FORMAT_MAX_ATTEMPTS = 3;
-const QUALITIES = ['low', 'medium', 'high', 'auto'];
+// xhigh / max 官方仅 gpt-image-2.5 / 2.6 系列支持（gpt-image-2 最高 high）；上游对 gpt-image-2 不报错，但不保证有效
+const QUALITIES = ['low', 'medium', 'high', 'xhigh', 'max', 'auto'];
 const BACKGROUNDS = ['transparent', 'opaque', 'auto'];
 const MAX_IMAGE_BYTES = 50 * 1024 * 1024;
 const MIME_BY_EXT = {
@@ -126,7 +127,8 @@ function parseArgs(argv) {
     if (!/animated\s+gif/i.test(args.prompt)) args.prompt = `Generate an animated GIF: ${args.prompt.trim()}`;
   } else if (args.format === 'svg') {
     if (!args.model.startsWith('gpt-image-2.6')) fail('SVG 输出仅 gpt-image-2.6 / 2.6-flare / 2.6-sunburst 支持（gpt-image-2 基本返回 400，2.5 系列一律 400）');
-    if (args.image.length > 0) fail('SVG 输出仅支持文生图，不能同时使用 --image（上游会退化成 PNG）');
+    if (args.image.length > 0) fail('SVG 输出仅支持文生图，不能同时使用 --image（官方 edits 接口不支持 SVG）');
+    if (args.n !== 1) fail('SVG 输出官方要求 n=1，请去掉 --n 或设为 1');
     if (args.sizeGiven) console.error('提示：SVG 输出由上游决定画布尺寸，已忽略 --size');
     args.size = null;
   } else {
@@ -148,7 +150,7 @@ function usage() {
                  gif：动图，gpt-image-2 与 2.6 系列支持（2.5 系列 400），自动 size=auto，可带 --image（图生动图）
                  svg：矢量图，仅 2.6 系列，仅文生图，不能带 --image
                  jpeg/webp/gif/svg 上游可能退化成 PNG，脚本会校验文件头并自动重试（最多 ${FORMAT_MAX_ATTEMPTS} 次，每次计费）
-  --quality      low | medium | high | auto
+  --quality      low | medium | high | xhigh | max | auto（xhigh/max 官方仅 2.5 / 2.6 系列支持）
   --background   transparent | opaque | auto（transparent 需配合 --format png/webp）
   --model        ${MODELS.join(' | ')}
   --size         宽x高；别名 1k / 2k / square / landscape / portrait
