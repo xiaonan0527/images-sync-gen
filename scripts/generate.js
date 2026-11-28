@@ -2,6 +2,7 @@
 /**
  * GPT-Image 同步生图脚本（Nange AI · OpenAI 兼容 /v1/images/generations）
  * 一次请求直接返回图片，无需轮询；每张固定价，不分尺寸与模型。
+ * 传 --image 时走 /v1/images/edits（图生图/改图/局部重绘），否则走 /v1/images/generations。
  * 提交请求 → 取回 data[].url / b64_json → 下载到本地。
  */
 
@@ -24,6 +25,15 @@ const MODELS = [
 const DEFAULT_MODEL = 'gpt-image-2.6';
 const DEFAULT_SIZE = '1024x1024';
 const MAX_N = 4;
+const MAX_IMAGES = 16;
+const MAX_IMAGE_BYTES = 50 * 1024 * 1024;
+const MIME_BY_EXT = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+};
+const EXT_BY_MIME = { 'image/png': '.png', 'image/jpeg': '.jpg', 'image/webp': '.webp' };
 const REQUEST_TIMEOUT_MS = 180000;
 
 // 已实测的尺寸：1024x1024、1536x1024、2048x2048。其余 WxH 原样透传，是否可用以上游为准。
@@ -75,12 +85,17 @@ function parseArgs(argv) {
       case '--size': args.size = next(); break;
       case '--n': args.n = parseInt(next(), 10); break;
       case '--out': args.out = next(); break;
+      case '--image': (args.image = args.image || []).push(next()); break;
+      case '--mask': args.mask = next(); break;
       case '--list-models': console.log(MODELS.join('\n')); process.exit(0); break;
       case '-h':
       case '--help': usage(); process.exit(0); break;
       default: fail(`未知参数：${a}`);
     }
   }
+  args.image = args.image || [];
+  if (args.image.length > MAX_IMAGES) fail(`--image 最多 ${MAX_IMAGES} 张`);
+  if (args.mask && args.image.length === 0) fail('--mask 必须和 --image 一起使用');
   if (!args.prompt || !args.prompt.trim()) fail('缺少 --prompt');
   if (!MODELS.includes(args.model)) fail(`不支持的模型：${args.model}\n可用模型：${MODELS.join(', ')}`);
   if (!Number.isInteger(args.n) || args.n < 1 || args.n > MAX_N) fail(`--n 必须是 1-${MAX_N} 的整数`);
@@ -91,6 +106,10 @@ function parseArgs(argv) {
 
 function usage() {
   console.log(`用法：node generate.js --prompt "提示词" [--model ${DEFAULT_MODEL}] [--size 1024x1024] [--n 1] [--out ./output.png]
+      图生图/改图：追加 --image ./ref.png（可重复，最多 ${MAX_IMAGES} 张）[--mask ./mask.png]
+
+  --image        参考图/待修改图：本地路径或 http(s) 链接，可重复；传入后自动走改图接口（png/jpg/webp）
+  --mask         局部重绘蒙版（PNG，透明区域为要修改的部分），需与 --image 一起使用
 
   --model        ${MODELS.join(' | ')}
   --size         宽x高；别名 1k / 2k / square / landscape / portrait
@@ -138,12 +157,75 @@ async function postWithConnectRetry(url, options) {
   }
 }
 
+// 读取参考图：本地路径或 http(s) 链接，返回 { blob, name }
+async function loadImageSource(src) {
+  let buf;
+  let name;
+  let contentType = '';
+  if (/^https?:\/\//i.test(src)) {
+    const res = await fetchWithTimeout(src, {}, 60000);
+    if (!res.ok) fail(`下载参考图失败（HTTP ${res.status}）：${src}`);
+    buf = Buffer.from(await res.arrayBuffer());
+    contentType = (res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+    name = path.basename(new URL(src).pathname) || 'image';
+  } else {
+    const abs = path.resolve(src);
+    if (!fs.existsSync(abs)) fail(`参考图不存在：${src}`);
+    buf = fs.readFileSync(abs);
+    name = path.basename(abs);
+  }
+  if (buf.length === 0) fail(`参考图为空：${src}`);
+  if (buf.length > MAX_IMAGE_BYTES) fail(`参考图过大（>${MAX_IMAGE_BYTES / 1024 / 1024}MB）：${src}`);
+
+  const ext = path.extname(name).toLowerCase();
+  let mime = MIME_BY_EXT[ext] || (contentType.startsWith('image/') ? contentType : '');
+  if (!mime) {
+    // 按文件头嗅探
+    if (buf.slice(0, 4).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47]))) mime = 'image/png';
+    else if (buf.slice(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff]))) mime = 'image/jpeg';
+    else if (buf.slice(0, 4).toString() === 'RIFF' && buf.slice(8, 12).toString() === 'WEBP') mime = 'image/webp';
+    else fail(`无法识别图片格式（仅支持 png/jpg/webp）：${src}`);
+  }
+  const wanted = EXT_BY_MIME[mime];
+  if (!wanted) fail(`不支持的图片格式 ${mime}（仅支持 png/jpg/webp）：${src}`);
+  if (!MIME_BY_EXT[ext]) name = `${path.basename(name, ext) || 'image'}${wanted}`;
+  return { blob: new Blob([buf], { type: mime }), name };
+}
+
+async function buildRequest(apiKey, args) {
+  if (args.image.length === 0) {
+    return {
+      url: `${BASE_URL}/v1/images/generations`,
+      options: {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
+        body: JSON.stringify({ model: args.model, prompt: args.prompt, size: args.size, n: args.n }),
+      },
+    };
+  }
+  const form = new FormData();
+  form.append('model', args.model);
+  form.append('prompt', args.prompt);
+  form.append('size', args.size);
+  form.append('n', String(args.n));
+  for (const src of args.image) {
+    const { blob, name } = await loadImageSource(src);
+    form.append('image[]', blob, name);
+  }
+  if (args.mask) {
+    const { blob, name } = await loadImageSource(args.mask);
+    form.append('mask', blob, name);
+  }
+  // 不手动设置 Content-Type，由 fetch 生成带 boundary 的 multipart 头
+  return {
+    url: `${BASE_URL}/v1/images/edits`,
+    options: { method: 'POST', headers: { Authorization: `Bearer ${apiKey}` }, body: form },
+  };
+}
+
 async function generate(apiKey, args) {
-  const res = await postWithConnectRetry(`${BASE_URL}/v1/images/generations`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
-    body: JSON.stringify({ model: args.model, prompt: args.prompt, size: args.size, n: args.n }),
-  });
+  const req = await buildRequest(apiKey, args);
+  const res = await postWithConnectRetry(req.url, req.options);
 
   const text = await res.text();
   let json;

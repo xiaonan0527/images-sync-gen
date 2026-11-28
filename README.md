@@ -5,7 +5,7 @@ A skill for AI coding agents (Claude Code, Codex, etc.) that generates images th
 - One request returns the image directly — no task polling.
 - Models: `gpt-image-2`, `gpt-image-2.5`, `gpt-image-2.5-flare`, `gpt-image-2.5-sunburst`, `gpt-image-2.6`, `gpt-image-2.6-flare`, `gpt-image-2.6-sunburst`.
 - Flat price per image, independent of size and model.
-- Text-to-image only. For image-to-image / GIF output, use the async `gpt-image-25` or `gpt-image-26-ext` skills.
+- Text-to-image **and image-to-image / editing** (`POST /v1/images/edits`, reference images and masks) at the same flat price. For GIF/SVG output, use the async `gpt-image-25` or `gpt-image-26-ext` skills.
 
 ## Installation
 
@@ -60,6 +60,16 @@ node scripts/generate.js --prompt "a red apple on a white background" --out ./ap
 | `--size` | `1024x1024` | `WIDTHxHEIGHT`, or alias `1k`, `2k`, `square`, `landscape` (1536x1024), `portrait` (1024x1536) |
 | `--n` | `1` | Images per request, max 4. Multiple files get `-1`, `-2` suffixes |
 | `--out` | `./output.png` | Output path |
+| `--image` | none | Reference / source image (local path or http(s) URL; png/jpg/webp). Repeatable, up to 16. Switches to the edits endpoint |
+| `--mask` | none | Inpainting mask (PNG, transparent area = region to change). Requires `--image` |
+
+Image-to-image / editing examples:
+
+```bash
+node scripts/generate.js --prompt "replace the background with snowy mountains" --image ./photo.png --out ./edited.png
+node scripts/generate.js --prompt "combine these items into one gift-box poster" --image ./a.png --image ./b.png --out ./gift.png
+node scripts/generate.js --prompt "make the sky a sunset" --image ./photo.png --mask ./mask.png --out ./edited.png
+```
 
 The script prints the absolute path of every saved image to stdout.
 
