@@ -1,0 +1,181 @@
+#!/usr/bin/env node
+/**
+ * GPT-Image 同步生图脚本（Nange AI · OpenAI 兼容 /v1/images/generations）
+ * 一次请求直接返回图片，无需轮询；每张固定价，不分尺寸与模型。
+ * 提交请求 → 取回 data[].url / b64_json → 下载到本地。
+ */
+
+const path = require('path');
+const fs = require('fs');
+const os = require('os');
+
+const CONFIG_PATH = path.join(os.homedir(), '.nange-ai', 'config.json');
+const BASE_URL = (process.env.NANGE_BASE_URL || 'https://api.nange-ai.com').replace(/\/+$/, '');
+
+const MODELS = [
+  'gpt-image-2',
+  'gpt-image-2.5',
+  'gpt-image-2.5-flare',
+  'gpt-image-2.5-sunburst',
+  'gpt-image-2.6',
+  'gpt-image-2.6-flare',
+  'gpt-image-2.6-sunburst',
+];
+const DEFAULT_MODEL = 'gpt-image-2.6';
+const DEFAULT_SIZE = '1024x1024';
+const MAX_N = 4;
+const REQUEST_TIMEOUT_MS = 180000;
+
+// 已实测的尺寸：1024x1024、1536x1024、2048x2048。其余 WxH 原样透传，是否可用以上游为准。
+const SIZE_ALIASES = {
+  '1k': '1024x1024',
+  '2k': '2048x2048',
+  square: '1024x1024',
+  landscape: '1536x1024',
+  portrait: '1024x1536',
+};
+
+function loadApiKey() {
+  const envKey = process.env.NANGE_IMAGE_KEY;
+  if (envKey && envKey.trim()) return envKey.trim();
+
+  if (fs.existsSync(CONFIG_PATH)) {
+    try {
+      const config = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf-8'));
+      const key = config.image_key;
+      if (key && key !== 'YOUR_KEY' && key.trim()) return key.trim();
+    } catch (_) { /* ignore */ }
+  }
+
+  console.error('错误：未找到生图 API Key');
+  console.error('');
+  console.error('请选择以下任一方式配置：');
+  console.error('');
+  console.error('  方式 A（环境变量）：');
+  console.error('    export NANGE_IMAGE_KEY="your-api-key"');
+  console.error('');
+  console.error('  方式 B（配置文件，已有 api_key 字段时手动加一行 image_key）：');
+  console.error(`    mkdir -p ~/.nange-ai && echo '{"image_key":"YOUR_KEY"}' > ~/.nange-ai/config.json`);
+  console.error('');
+  console.error('API Key 创建地址：https://api.nange-ai.com/keys（选择「GPT-Image 同步生图」分组）');
+  process.exit(1);
+}
+
+function parseArgs(argv) {
+  const args = { model: DEFAULT_MODEL, size: DEFAULT_SIZE, n: 1, out: './output.png' };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    const next = () => {
+      if (i + 1 >= argv.length) fail(`参数 ${a} 缺少值`);
+      return argv[++i];
+    };
+    switch (a) {
+      case '--prompt': args.prompt = next(); break;
+      case '--model': args.model = next(); break;
+      case '--size': args.size = next(); break;
+      case '--n': args.n = parseInt(next(), 10); break;
+      case '--out': args.out = next(); break;
+      case '--list-models': console.log(MODELS.join('\n')); process.exit(0); break;
+      case '-h':
+      case '--help': usage(); process.exit(0); break;
+      default: fail(`未知参数：${a}`);
+    }
+  }
+  if (!args.prompt || !args.prompt.trim()) fail('缺少 --prompt');
+  if (!MODELS.includes(args.model)) fail(`不支持的模型：${args.model}\n可用模型：${MODELS.join(', ')}`);
+  if (!Number.isInteger(args.n) || args.n < 1 || args.n > MAX_N) fail(`--n 必须是 1-${MAX_N} 的整数`);
+  args.size = SIZE_ALIASES[String(args.size).toLowerCase()] || args.size;
+  if (!/^\d{3,5}x\d{3,5}$/i.test(args.size)) fail(`--size 格式应为 宽x高（如 1024x1024），或 1k / 2k / landscape / portrait`);
+  return args;
+}
+
+function usage() {
+  console.log(`用法：node generate.js --prompt "提示词" [--model ${DEFAULT_MODEL}] [--size 1024x1024] [--n 1] [--out ./output.png]
+
+  --model        ${MODELS.join(' | ')}
+  --size         宽x高；别名 1k / 2k / square / landscape / portrait
+  --n            一次生成张数（1-${MAX_N}），多张时文件名自动加 -1、-2 后缀
+  --list-models  列出可用模型`);
+}
+
+function fail(msg) {
+  console.error(`错误：${msg}`);
+  process.exit(1);
+}
+
+async function fetchWithTimeout(url, options, timeoutMs) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function generate(apiKey, args) {
+  const res = await fetchWithTimeout(`${BASE_URL}/v1/images/generations`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
+    body: JSON.stringify({ model: args.model, prompt: args.prompt, size: args.size, n: args.n }),
+  }, REQUEST_TIMEOUT_MS);
+
+  const text = await res.text();
+  let json;
+  try { json = JSON.parse(text); } catch (_) { /* non-json */ }
+  if (!res.ok) {
+    const msg = (json && json.error && json.error.message) || text.slice(0, 300) || `HTTP ${res.status}`;
+    fail(`生图失败（HTTP ${res.status}）：${msg}`);
+  }
+  if (!json || !Array.isArray(json.data) || json.data.length === 0) {
+    fail(`响应中没有图片数据：${text.slice(0, 300)}`);
+  }
+  return json.data;
+}
+
+function outputPaths(out, count) {
+  const abs = path.resolve(out);
+  if (count === 1) return [abs];
+  const ext = path.extname(abs);
+  const base = abs.slice(0, abs.length - ext.length);
+  return Array.from({ length: count }, (_, i) => `${base}-${i + 1}${ext || '.png'}`);
+}
+
+async function saveImage(item, target) {
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  if (item.b64_json) {
+    fs.writeFileSync(target, Buffer.from(item.b64_json, 'base64'));
+    return;
+  }
+  if (!item.url) fail('图片项既没有 url 也没有 b64_json');
+
+  let lastErr;
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      const res = await fetchWithTimeout(item.url, {}, 60000);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      fs.writeFileSync(target, Buffer.from(await res.arrayBuffer()));
+      return;
+    } catch (err) {
+      lastErr = err;
+      if (attempt < 3) await new Promise((r) => setTimeout(r, 1000 * attempt));
+    }
+  }
+  fail(`下载图片失败：${lastErr && lastErr.message}`);
+}
+
+async function main() {
+  const args = parseArgs(process.argv.slice(2));
+  const apiKey = loadApiKey();
+
+  const items = await generate(apiKey, args);
+  const targets = outputPaths(args.out, items.length);
+  for (let i = 0; i < items.length; i++) {
+    await saveImage(items[i], targets[i]);
+    console.log(targets[i]);
+  }
+}
+
+main().catch((err) => {
+  fail(err && err.name === 'AbortError' ? `请求超时（${REQUEST_TIMEOUT_MS / 1000} 秒）` : (err && err.message) || String(err));
+});
